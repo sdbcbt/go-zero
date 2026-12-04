@@ -127,22 +127,7 @@ type (
 		promise breaker.Promise
 		log     func(error)
 	}
-
-	findOneAndUpdateNoDocumentsLogSuppressedKey struct{}
 )
-
-// WithFindOneAndUpdateNoDocumentsLogSuppressed returns a context with which FindOneAndUpdate
-// logs nothing on mongo.ErrNoDocuments, neither error nor info, unless the call is slow and
-// slow logs are enabled, in which case the usual slow log is written.
-// The returned error, other errors and other methods are not affected.
-func WithFindOneAndUpdateNoDocumentsLogSuppressed(ctx context.Context) context.Context {
-	return context.WithValue(ctx, findOneAndUpdateNoDocumentsLogSuppressedKey{}, true)
-}
-
-func findOneAndUpdateNoDocumentsLogSuppressed(ctx context.Context) bool {
-	suppressed, _ := ctx.Value(findOneAndUpdateNoDocumentsLogSuppressedKey{}).(bool)
-	return suppressed
-}
 
 func newCollection(collection *mongo.Collection, brk breaker.Breaker) Collection {
 	return &decoratedCollection{
@@ -399,11 +384,6 @@ func (c *decoratedCollection) FindOneAndUpdate(ctx context.Context, filter, upda
 	err = c.brk.DoWithAcceptableCtx(ctx, func() error {
 		startTime := timex.Now()
 		defer func() {
-			if errors.Is(err, mongo.ErrNoDocuments) && findOneAndUpdateNoDocumentsLogSuppressed(ctx) {
-				// log it as a slow call if it's slow, otherwise log nothing
-				doLogDurationWithDocs(ctx, c.name, findOneAndUpdate, startTime, true, nil, filter, update)
-				return
-			}
 			c.logDuration(ctx, findOneAndUpdate, startTime, err, filter, update)
 		}()
 
