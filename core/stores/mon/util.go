@@ -34,29 +34,16 @@ func logDuration(ctx context.Context, name, method string, startTime time.Durati
 
 func logDurationWithDocs(ctx context.Context, name, method string, startTime time.Duration,
 	err error, docs ...any) {
-	doLogDurationWithDocs(ctx, name, method, startTime, false, err, docs...)
-}
-
-// doLogDurationWithDocs logs the call with docs.
-// If onlySlow is true, successful calls are logged only if they are slow.
-func doLogDurationWithDocs(ctx context.Context, name, method string, startTime time.Duration,
-	onlySlow bool, err error, docs ...any) {
 	duration := timex.Since(startTime)
 	logger := logx.WithContext(ctx).WithDuration(duration)
 
 	content, jerr := json.Marshal(docs)
-	// decide only once, the switch and the threshold might be changed concurrently
-	slow := logSlowMon.True() && duration > slowThreshold.Load()
-	if onlySlow && err == nil && !slow {
-		return
-	}
-
 	// jerr should not be non-nil, but we don't care much on this,
 	// if non-nil, we just log without docs.
 	if jerr != nil {
 		if err != nil {
 			logger.Errorf("mongo(%s) - %s - fail(%s)", name, method, err.Error())
-		} else if slow {
+		} else if logSlowMon.True() && duration > slowThreshold.Load() {
 			logger.Slowf("[MONGO] mongo(%s) - slowcall - %s - ok", name, method)
 		} else if logMon.True() {
 			logger.Infof("mongo(%s) - %s - ok", name, method)
@@ -66,7 +53,7 @@ func doLogDurationWithDocs(ctx context.Context, name, method string, startTime t
 
 	if err != nil {
 		logger.Errorf("mongo(%s) - %s - fail(%s) - %s", name, method, err.Error(), string(content))
-	} else if slow {
+	} else if logSlowMon.True() && duration > slowThreshold.Load() {
 		logger.Slowf("[MONGO] mongo(%s) - slowcall - %s - ok - %s", name, method, string(content))
 	} else if logMon.True() {
 		logger.Infof("mongo(%s) - %s - ok - %s", name, method, string(content))
