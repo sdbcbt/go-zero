@@ -250,14 +250,16 @@ func TestCollection_FindOneAndUpdate_NoDocumentsLog(t *testing.T) {
 		suppress bool
 		err      error
 		slow     bool
-		level    string
+		level    string // empty means no logs at all
 		status   codes.Code
 	}{
 		{"default sentinel", false, mongo.ErrNoDocuments, false, errorLevel, codes.Ok},
 		{"default slow sentinel", false, mongo.ErrNoDocuments, true, errorLevel, codes.Ok},
-		{"opt-in sentinel", true, mongo.ErrNoDocuments, false, infoLevel, codes.Ok},
-		{"opt-in wrapped sentinel", true, wrapped, false, infoLevel, codes.Ok},
+		{"default success", false, nil, false, infoLevel, codes.Ok},
+		{"opt-in sentinel", true, mongo.ErrNoDocuments, false, "", codes.Ok},
+		{"opt-in wrapped sentinel", true, wrapped, false, "", codes.Ok},
 		{"opt-in slow sentinel", true, mongo.ErrNoDocuments, true, slowLevel, codes.Ok},
+		{"opt-in success", true, nil, false, infoLevel, codes.Ok},
 		{"opt-in fault", true, fault, false, errorLevel, codes.Error},
 		{"opt-in slow fault", true, fault, true, errorLevel, codes.Error},
 		{"opt-in canceled in driver", true, context.Canceled, false, errorLevel, codes.Error},
@@ -284,9 +286,17 @@ func TestCollection_FindOneAndUpdate_NoDocumentsLog(t *testing.T) {
 			if test.suppress {
 				ctx = WithFindOneAndUpdateNoDocumentsLogSuppressed(ctx)
 			}
-			_, err := c.FindOneAndUpdate(ctx, bson.D{}, bson.D{})
+			_, err := c.FindOneAndUpdate(ctx, bson.M{"filterKey": 1}, bson.M{"updateKey": 2})
 			assert.Equal(t, test.err, err)
 
+			if test.level == "" {
+				assert.Empty(t, buf.String())
+			} else {
+				assert.Contains(t, buf.String(), `"duration":`)
+				assert.Contains(t, buf.String(), findOneAndUpdate)
+				assert.Contains(t, buf.String(), "filterKey")
+				assert.Contains(t, buf.String(), "updateKey")
+			}
 			for _, level := range []string{errorLevel, slowLevel, infoLevel} {
 				if level == test.level {
 					assert.Contains(t, buf.String(), level)
@@ -298,6 +308,47 @@ func TestCollection_FindOneAndUpdate_NoDocumentsLog(t *testing.T) {
 			spans := exporter.GetSpans()
 			if assert.Len(t, spans, 1) {
 				assert.Equal(t, test.status, spans[0].Status.Code)
+			}
+		})
+	}
+}
+
+func TestCollection_FindOneAndUpdate_NoDocumentsLogSwitches(t *testing.T) {
+	tests := []struct {
+		name    string
+		disable func()
+		slow    bool
+	}{
+		{"slow log disabled", func() { logSlowMon.Set(false) }, false},
+		{"all logs disabled", DisableLog, false},
+		{"info log disabled", DisableInfoLog, true},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			threshold, info, slow := slowThreshold.Load(), logMon.True(), logSlowMon.True()
+			t.Cleanup(func() {
+				SetSlowThreshold(threshold)
+				logMon.Set(info)
+				logSlowMon.Set(slow)
+			})
+			// any elapsed time is slow
+			SetSlowThreshold(-1)
+			test.disable()
+
+			buf := logtest.NewCollector(t)
+			mockCollection := NewMockmonCollection(gomock.NewController(t))
+			mockCollection.EXPECT().FindOneAndUpdate(gomock.Any(), gomock.Any(), gomock.Any()).
+				Return(mongo.NewSingleResultFromDocument(bson.D{}, mongo.ErrNoDocuments, nil))
+			c := newTestCollection(mockCollection, breaker.NewBreaker())
+
+			ctx := WithFindOneAndUpdateNoDocumentsLogSuppressed(context.Background())
+			_, err := c.FindOneAndUpdate(ctx, bson.D{}, bson.D{})
+			assert.Equal(t, mongo.ErrNoDocuments, err)
+			if test.slow {
+				assert.Contains(t, buf.String(), `"level":"slow"`)
+			} else {
+				assert.Empty(t, buf.String())
 			}
 		})
 	}

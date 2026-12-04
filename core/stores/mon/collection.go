@@ -132,8 +132,9 @@ type (
 )
 
 // WithFindOneAndUpdateNoDocumentsLogSuppressed returns a context with which FindOneAndUpdate
-// doesn't log mongo.ErrNoDocuments as an error. Such calls are logged as successful ones,
-// slow calls included. The returned error, other errors and other methods are not affected.
+// logs nothing on mongo.ErrNoDocuments, neither error nor info, unless the call is slow and
+// slow logs are enabled, in which case the usual slow log is written.
+// The returned error, other errors and other methods are not affected.
 func WithFindOneAndUpdateNoDocumentsLogSuppressed(ctx context.Context) context.Context {
 	return context.WithValue(ctx, findOneAndUpdateNoDocumentsLogSuppressedKey{}, true)
 }
@@ -398,11 +399,12 @@ func (c *decoratedCollection) FindOneAndUpdate(ctx context.Context, filter, upda
 	err = c.brk.DoWithAcceptableCtx(ctx, func() error {
 		startTime := timex.Now()
 		defer func() {
-			logErr := err
 			if errors.Is(err, mongo.ErrNoDocuments) && findOneAndUpdateNoDocumentsLogSuppressed(ctx) {
-				logErr = nil
+				// log it as a slow call if it's slow, otherwise log nothing
+				doLogDurationWithDocs(ctx, c.name, findOneAndUpdate, startTime, true, nil, filter, update)
+				return
 			}
-			c.logDuration(ctx, findOneAndUpdate, startTime, logErr, filter, update)
+			c.logDuration(ctx, findOneAndUpdate, startTime, err, filter, update)
 		}()
 
 		res = c.Collection.FindOneAndUpdate(ctx, filter, update, opts...)
